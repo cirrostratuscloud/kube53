@@ -45,13 +45,13 @@ variable "api_token" {
 }
 
 variable "reconcile_interval_minutes" {
-  description = "Reconcile loop period in minutes."
+  description = "Minimum minutes between reconcile runs (measured from the end of the last one)."
   type        = number
   default     = 1
 }
 
 variable "log_retention_days" {
-  description = "CloudWatch log retention for Lambdas/Step Functions."
+  description = "CloudWatch log retention for Lambdas."
   type        = number
   default     = 14
 }

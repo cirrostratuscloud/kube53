@@ -29,7 +29,7 @@ resource "aws_cloudwatch_log_group" "reconciler" {
 resource "aws_lambda_function" "apiserver" {
   function_name    = "${var.name}-apiserver"
   role             = aws_iam_role.apiserver.arn
-  runtime          = "python3.12"
+  runtime          = "python3.15"
   handler          = "handler.handler"
   filename         = data.archive_file.apiserver.output_path
   source_code_hash = data.archive_file.apiserver.output_base64sha256
@@ -38,7 +38,8 @@ resource "aws_lambda_function" "apiserver" {
 
   environment {
     variables = merge(local.common_env, {
-      API_TOKEN = var.api_token
+      API_TOKEN           = var.api_token
+      RECONCILER_FUNCTION = "${var.name}-reconciler"
     })
   }
 
@@ -49,22 +50,24 @@ resource "aws_lambda_function" "apiserver" {
 resource "aws_lambda_function" "reconciler" {
   function_name    = "${var.name}-reconciler"
   role             = aws_iam_role.reconciler.arn
-  runtime          = "python3.12"
+  runtime          = "python3.15"
   handler          = "handler.handler"
   filename         = data.archive_file.reconciler.output_path
   source_code_hash = data.archive_file.reconciler.output_base64sha256
-  timeout          = 120
+  timeout          = local.reconciler_timeout
   memory_size      = 512
 
   environment {
     variables = merge(local.common_env, {
-      VPC_ID              = var.vpc_id
-      PUBLIC_SUBNET_IDS   = join(",", var.public_subnet_ids)
-      PRIVATE_SUBNET_IDS  = join(",", var.private_subnet_ids)
-      ACM_CERTIFICATE_ARN = var.acm_certificate
-      TASK_EXECUTION_ROLE = aws_iam_role.task_execution.arn
-      TASK_ROLE           = aws_iam_role.task.arn
-      SCHEDULER_ROLE      = aws_iam_role.scheduler.arn
+      RECONCILE_INTERVAL_SECONDS = tostring(var.reconcile_interval_minutes * 60)
+      LOCK_STALE_SECONDS         = tostring(local.reconciler_timeout + 60)
+      VPC_ID                     = var.vpc_id
+      PUBLIC_SUBNET_IDS          = join(",", var.public_subnet_ids)
+      PRIVATE_SUBNET_IDS         = join(",", var.private_subnet_ids)
+      ACM_CERTIFICATE_ARN        = var.acm_certificate
+      TASK_EXECUTION_ROLE        = aws_iam_role.task_execution.arn
+      TASK_ROLE                  = aws_iam_role.task.arn
+      SCHEDULER_ROLE             = aws_iam_role.scheduler.arn
     })
   }
 

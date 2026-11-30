@@ -1,7 +1,7 @@
 # kube53 end-to-end usage
 
 > ⚠️ This creates real, billable AWS resources: NAT gateway, ALB, Fargate tasks,
-> Lambdas, Step Functions.
+> Lambdas.
 
 ## 0. Prereqs
 
@@ -207,10 +207,12 @@ kubectl delete -f examples/service.yaml
 ## 9. Force a reconcile (don't want to wait for the tick)
 
 ```bash
-SM=$(tofu -chdir=infrastructure output -raw reconcile_state_machine_arn 2>/dev/null \
-  || aws stepfunctions list-state-machines \
-     --query "stateMachines[?name=='kube53-reconcile'].stateMachineArn" --output text)
-aws stepfunctions start-execution --state-machine-arn "$SM"
+# hit the same path the Route53 health check uses (no auth needed):
+curl -s https://api.<cluster-domain>/healthz/reconcile
+# The reconciler skips if it ran less than reconcile_interval_minutes ago. To run
+# a single phase immediately, with no lock:
+aws lambda invoke --function-name kube53-reconciler \
+  --cli-binary-format raw-in-base64-out --payload '{"phase":"ReconcileServices"}' /dev/stdout
 ```
 
 ## 10. Tear it ALL down

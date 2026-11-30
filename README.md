@@ -22,8 +22,8 @@ Route53 is already the best database AWS offers, as well as a very fine filesyst
 - **A Lambda is the API server.** API Gateway + Lambda speak just enough of the
   Kubernetes REST API that real `kubectl` can `create`, `get`, and `delete` objects.
   Writes land in Route53 as TXT records.
-- **EventBridge + Step Functions + Lambda are the controller manager.** On a tick, a
-  Step Function reads desired state out of Route53 and reconciles real AWS resources.
+- **Route53 health checks + Lambda are the controller manager.** A
+  Route53 health check pings the API, which invokes the reconciler Lambda. An `is_reconciling` Route53 record keeps runs from overlapping. It reads desired state out of Route53 and reconciles real AWS resources.
 - **ECS/Fargate + ALB are the kubelet + kube-proxy.** Pods are tasks, Services get an
   ECS service behind a load balancer, Ingress gets an ALB, CronJobs get EventBridge
   Scheduler + `RunTask`.
@@ -31,7 +31,7 @@ Route53 is already the best database AWS offers, as well as a very fine filesyst
 ```
 kubectl ──HTTPS──▶ API Gateway ──▶ apiserver Lambda ──▶ Route53 TXT records (etcd)
                                                               │
-                       EventBridge tick ──▶ Step Function ──▶ reconciler Lambda
+                       R53 health check ─▶ API GW ─▶ apiserver ─▶ reconciler Lambda
                                                               │
                                           ┌───────────────────┼────────────────────┐
                                           ▼                   ▼                     ▼

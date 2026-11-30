@@ -1,86 +1,31 @@
 # ---------------------------------------------------------------------------
-# The controller manager: EventBridge tick -> Step Function -> reconciler Lambda.
-# Each phase is a Lambda invoke with a distinct `phase` input. The state machine
-# is orchestration + retry/catch; convergence logic lives in the Lambda.
+# The controller manager: Route53 health check -> API Gateway -> apiserver Lambda
+# -> (async invoke) reconciler Lambda. The reconciler runs every phase in one
+# invocation and guards itself with the `is_reconciling` Route53 record (see
+# src/reconciler/lock.py), so concurrent pings never overlap runs.
 # ---------------------------------------------------------------------------
-resource "aws_cloudwatch_log_group" "sfn" {
-  name              = "/aws/vendedlogs/states/${var.name}-reconcile"
-  retention_in_days = var.log_retention_days
-  tags              = local.tags
+
+# Async invokes retry twice by default. A failed run is simply redone on the
+# next ping, so retries would only create overlapping, lock-skipped invocations.
+resource "aws_lambda_function_event_invoke_config" "reconciler" {
+  function_name          = aws_lambda_function.reconciler.function_name
+  maximum_retry_attempts = 0
 }
 
-locals {
-  # Helper to build a Task state that invokes the reconciler with a phase.
-  reconcile_phases = [
-    "EnsureCluster",
-    "ReconcileServices",
-    "ReconcileIngresses",
-    "ReconcileCronJobs",
-    "GarbageCollect",
-  ]
-}
-
-resource "aws_sfn_state_machine" "reconcile" {
-  name     = "${var.name}-reconcile"
-  role_arn = aws_iam_role.sfn.arn
-
-  logging_configuration {
-    log_destination        = "${aws_cloudwatch_log_group.sfn.arn}:*"
-    include_execution_data = true
-    level                  = "ERROR"
-  }
-
-  definition = jsonencode({
-    Comment = "kube53 level-based reconcile loop. Reads desired state from Route53, converges AWS."
-    StartAt = local.reconcile_phases[0]
-    States = merge({
-      for idx, phase in local.reconcile_phases : phase => merge(
-        {
-          Type     = "Task"
-          Resource = aws_lambda_function.reconciler.arn
-          Parameters = {
-            phase = phase
-          }
-          Retry = [{
-            ErrorEquals     = ["States.ALL"]
-            IntervalSeconds = 2
-            MaxAttempts     = 2
-            BackoffRate     = 2.0
-          }]
-          # One failing phase must not wedge the whole loop; log and move on.
-          Catch = [{
-            ErrorEquals = ["States.ALL"]
-            Next        = idx == length(local.reconcile_phases) - 1 ? "Done" : local.reconcile_phases[idx + 1]
-            ResultPath  = "$.error"
-          }]
-        },
-        idx == length(local.reconcile_phases) - 1
-        ? { Next = "Done" }
-        : { Next = local.reconcile_phases[idx + 1] }
-      )
-      },
-      {
-        Done = {
-          Type = "Succeed"
-        }
-      }
-    )
+# The tick. Route53 health checkers (~15 of them, worldwide) GET
+# https://api.<cluster-domain>/healthz/reconcile every `request_interval`
+# seconds. The apiserver Lambda answers that unauthenticated path by invoking
+# the reconciler, so the DNS service drives the control loop.
+resource "aws_route53_health_check" "tick" {
+  type              = "HTTPS"
+  fqdn              = "api.${var.cluster_domain}"
+  port              = 443
+  resource_path     = "/healthz/reconcile"
+  request_interval  = 30
+  failure_threshold = 3
+  enable_sni        = true
+  tags = merge(local.tags, {
+    Name = "${var.name}-reconcile-tick"
   })
-
-  tags = local.tags
-}
-
-# The tick. This is our informer resync interval.
-resource "aws_cloudwatch_event_rule" "tick" {
-  name                = "${var.name}-reconcile-tick"
-  description         = "kube53 control loop tick"
-  schedule_expression = "rate(${var.reconcile_interval_minutes} minute${var.reconcile_interval_minutes == 1 ? "" : "s"})"
-  tags                = local.tags
-}
-
-resource "aws_cloudwatch_event_target" "tick" {
-  rule     = aws_cloudwatch_event_rule.tick.name
-  arn      = aws_sfn_state_machine.reconcile.arn
-  role_arn = aws_iam_role.events.arn
-  input    = jsonencode({ trigger = "tick" })
+  depends_on = [aws_route53_record.api, aws_apigatewayv2_api_mapping.api]
 }
