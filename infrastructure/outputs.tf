@@ -23,6 +23,10 @@ output "api_endpoint" {
   value       = module.kube53.api_endpoint
 }
 
+output "api_gateway_endpoint" {
+  description = "Raw API Gateway endpoint. Works without DNS, for scripts that must not wait on api.<cluster-domain>."
+  value       = module.kube53.api_gateway_endpoint
+}
 output "kubeconfig_token" {
   description = "Bearer token for kubectl. Feed into scripts/gen-kubeconfig.sh."
   value       = local.api_token

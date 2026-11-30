@@ -3,6 +3,10 @@
 resource "aws_route53_zone" "kube53" {
   name    = var.cluster_domain
   comment = "kube53 cluster state (Kubernetes objects stored as TXT records)."
+  # The reconciler keeps an is_reconciling lock record here that tofu does not
+  # manage, so the zone must be able to delete it. Delete workloads with kubectl
+  # first so their ECS/ALB resources are garbage collected.
+  force_destroy = true
 }
 
 # ---------------------------------------------------------------------------

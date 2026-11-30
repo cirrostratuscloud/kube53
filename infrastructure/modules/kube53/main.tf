@@ -29,6 +29,10 @@ locals {
     REGION         = var.region
   }
 
+  # One invocation runs every phase, so this bounds a whole reconcile. A lock
+  # older than this + 60s is treated as a crashed run and taken over.
+  reconciler_timeout = 300
+
   tags = {
     "k53.io/component" = "control-plane"
   }

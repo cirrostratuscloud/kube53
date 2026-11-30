@@ -100,16 +100,32 @@ resource "local_sensitive_file" "kubeconfig" {
   })
 }
 
+# Kubeconfig for the deploy step only. It targets the raw API Gateway endpoint,
+# so the apply never waits on DNS for api.<cluster-domain> (NS delegation,
+# resolver negative caching). The user-facing kubeconfig above keeps the custom domain.
+resource "local_sensitive_file" "deploy_kubeconfig" {
+  filename = "${path.module}/.generated/kube53-deploy.kubeconfig"
+  content = yamlencode({
+    apiVersion      = "v1"
+    kind            = "Config"
+    clusters        = [{ name = "kube53", cluster = { server = module.kube53.api_gateway_endpoint } }]
+    users           = [{ name = "kube53", user = { token = module.kube53.kubeconfig_token } }]
+    contexts        = [{ name = "kube53", context = { cluster = "kube53", user = "kube53", namespace = "default" } }]
+    current-context = "kube53"
+  })
+}
+
 resource "null_resource" "deploy" {
   triggers   = { manifest = local_file.manifest.content_sha256 }
-  depends_on = [null_resource.build, aws_route53_record.delegation, local_sensitive_file.kubeconfig]
+  depends_on = [null_resource.build, local_sensitive_file.deploy_kubeconfig]
   provisioner "local-exec" {
     command = <<-EOT
       set -e
-      export KUBECONFIG=${local_sensitive_file.kubeconfig.filename}
-      for i in $(seq 1 90); do
+      export KUBECONFIG=${local_sensitive_file.deploy_kubeconfig.filename}
+      # Short retry only for IAM/Lambda permission propagation.
+      for i in $(seq 1 12); do
         kubectl apply --validate=false -f ${local_file.manifest.filename} && exit 0
-        echo "api not ready yet, retrying ($i/90)"; sleep 10
+        echo "api not ready yet, retrying ($i/12)"; sleep 5
       done
       exit 1
     EOT

@@ -1,7 +1,9 @@
 """kube53 reconciler: the controller manager.
 
-Invoked once per phase by the reconcile Step Function on every tick. Each phase
-reads desired state from Route53 (via store) and converges real AWS resources.
+Invoked (async) by the apiserver whenever a Route53 health check pings it. A run
+takes the `is_reconciling` lock (see lock.py), executes every phase in order, and
+releases it. Invoking with {"phase": "<name>"} runs one phase with no lock, for
+debugging. Each phase reads desired state from Route53 (via store) and converges real AWS resources.
 Everything is level-based and idempotent: we compute desired-vs-actual each run.
 
 Phases:
@@ -22,10 +24,37 @@ import services
 import ingresses
 import cronjobs
 import garbage as gcphase
+import lock
+
+PHASES = [
+    "EnsureCluster",
+    "ReconcileServices",
+    "ReconcileIngresses",
+    "ReconcileCronJobs",
+    "GarbageCollect",
+]
 
 
 def handler(event, context):
-    phase = event.get("phase", "ReconcileServices")
+    if event.get("phase"):
+        return run_phase(event["phase"])
+    token = lock.acquire()
+    if not token:
+        return {"status": "skipped"}
+    results = {}
+    try:
+        for phase in PHASES:
+            # One failing phase must not wedge the loop; log and move on.
+            try:
+                results[phase] = run_phase(phase)
+            except Exception as e:
+                results[phase] = {"error": f"{type(e).__name__}: {e}"}
+    finally:
+        lock.release(token)
+    return {"status": "reconciled", "results": results}
+
+
+def run_phase(phase):
     log(f"phase={phase}")
     try:
         if phase == "EnsureCluster":

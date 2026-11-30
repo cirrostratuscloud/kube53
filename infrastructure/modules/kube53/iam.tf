@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# apiserver Lambda role: only touches Route53 (the datastore) + logs.
+# apiserver Lambda role: Route53 (the datastore), ECS reads, starting the loop, logs.
 # ---------------------------------------------------------------------------
 data "aws_iam_policy_document" "lambda_assume" {
   statement {
@@ -45,6 +45,14 @@ data "aws_iam_policy_document" "apiserver" {
       "ecs:DescribeTasks",
     ]
     resources = ["*"]
+  }
+
+  # The Route53 health check hits /healthz/reconcile, which invokes the reconciler.
+  statement {
+    sid       = "InvokeReconciler"
+    effect    = "Allow"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [aws_lambda_function.reconciler.arn]
   }
 
   statement {
@@ -308,79 +316,4 @@ resource "aws_iam_role_policy" "scheduler" {
   name   = "scheduler"
   role   = aws_iam_role.scheduler.id
   policy = data.aws_iam_policy_document.scheduler.json
-}
-
-# ---------------------------------------------------------------------------
-# Step Functions role: invoke the reconciler Lambda.
-# ---------------------------------------------------------------------------
-data "aws_iam_policy_document" "sfn_assume" {
-  statement {
-    actions = ["sts:AssumeRole"]
-    principals {
-      type        = "Service"
-      identifiers = ["states.amazonaws.com"]
-    }
-  }
-}
-
-resource "aws_iam_role" "sfn" {
-  name               = "${var.name}-reconcile-sfn"
-  assume_role_policy = data.aws_iam_policy_document.sfn_assume.json
-  tags               = local.tags
-}
-
-data "aws_iam_policy_document" "sfn" {
-  statement {
-    effect    = "Allow"
-    actions   = ["lambda:InvokeFunction"]
-    resources = [aws_lambda_function.reconciler.arn, "${aws_lambda_function.reconciler.arn}:*"]
-  }
-  statement {
-    effect = "Allow"
-    actions = [
-      "logs:CreateLogDelivery", "logs:GetLogDelivery", "logs:UpdateLogDelivery",
-      "logs:DeleteLogDelivery", "logs:ListLogDeliveries", "logs:PutResourcePolicy",
-      "logs:DescribeResourcePolicies", "logs:DescribeLogGroups",
-    ]
-    resources = ["*"]
-  }
-}
-
-resource "aws_iam_role_policy" "sfn" {
-  name   = "sfn"
-  role   = aws_iam_role.sfn.id
-  policy = data.aws_iam_policy_document.sfn.json
-}
-
-# ---------------------------------------------------------------------------
-# EventBridge rule role: start the Step Function on each tick.
-# ---------------------------------------------------------------------------
-data "aws_iam_policy_document" "events_assume" {
-  statement {
-    actions = ["sts:AssumeRole"]
-    principals {
-      type        = "Service"
-      identifiers = ["events.amazonaws.com"]
-    }
-  }
-}
-
-resource "aws_iam_role" "events" {
-  name               = "${var.name}-reconcile-tick"
-  assume_role_policy = data.aws_iam_policy_document.events_assume.json
-  tags               = local.tags
-}
-
-data "aws_iam_policy_document" "events" {
-  statement {
-    effect    = "Allow"
-    actions   = ["states:StartExecution"]
-    resources = [aws_sfn_state_machine.reconcile.arn]
-  }
-}
-
-resource "aws_iam_role_policy" "events" {
-  name   = "events"
-  role   = aws_iam_role.events.id
-  policy = data.aws_iam_policy_document.events.json
 }

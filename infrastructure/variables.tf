@@ -45,7 +45,7 @@ variable "api_token" {
 }
 
 variable "reconcile_interval_minutes" {
-  description = "How often the reconciler tick fires (the control loop period)."
+  description = "Minimum minutes between reconcile runs. Route53 health checks ping the apiserver constantly; the is_reconciling lock lets one run start per interval."
   type        = number
   default     = 1
 }

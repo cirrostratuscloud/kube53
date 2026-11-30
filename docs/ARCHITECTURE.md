@@ -112,18 +112,18 @@ apiserver reads AWS runtime state rather than Route53 desired state.
 ## 3. The reconciler (controller manager)
 
 ```
-EventBridge rule (rate = reconcile_interval_minutes)
-    └─▶ Step Function (kube53-reconcile)
+Route53 health check (HTTPS GET api.<domain>/healthz/reconcile every 30s, from ~15 locations)
+    └─▶ API Gateway ─▶ apiserver Lambda ─(async invoke)▶ reconciler Lambda
+            ├─ lock: take is_reconciling.k53.<domain>  (skip if held or run too recently)
             ├─ EnsureCluster      (create ECS cluster if _cluster object exists)
-            ├─ ListDesiredState   (read all k53 TXT records)
             ├─ ReconcileServices  (ECS service + ALB target group/listener)
             ├─ ReconcileIngresses (ALB + host/path rules)
             ├─ ReconcileCronJobs  (EventBridge Scheduler -> ECS RunTask)
-            └─ GarbageCollect     (delete AWS resources with no backing object)
+            ├─ GarbageCollect     (delete AWS resources with no backing object)
+            └─ unlock: is_reconciling -> idle
 ```
-
-The Step Function is mostly orchestration + retry/catch; the actual AWS mutations
-happen in the reconciler Lambda invoked per-phase. Reconciliation is **level-based and
+One reconciler invocation runs every phase in order; a failing phase is logged and the
+next one still runs. Reconciliation is **level-based and
 idempotent**: it computes desired vs actual every tick and converges. Nothing depends on
 having caught a specific event.
 
@@ -152,13 +152,23 @@ having caught a specific event.
 
 Route53 has no change stream we can subscribe to cheaply. Polling the zone on a tick and
 diffing is simple, robust, and forgiving of partial failures — the same reason real
-Kubernetes controllers are level-triggered. The EventBridge tick is our informer resync.
+Kubernetes controllers are level-triggered. The Route53 health-check tick is our informer resync.
+
+The tick path `GET /healthz/reconcile` is unauthenticated because health checks cannot send
+headers. The apiserver just fires the reconciler asynchronously. The reconciler guards itself
+with one TXT record, `is_reconciling.k53.<domain>`, whose value is either
+`state=held ts=<epoch> id=<token>` (a run is in progress) or `state=idle ts=<epoch>` (finished
+at ts). Route53 change batches are atomic, CREATE fails if the record exists, and DELETE must
+match the existing value, so swapping idle/absent for held is a compare-and-swap: of several
+racing invocations exactly one wins. An idle record younger than `reconcile_interval_minutes`
+means "ran recently, skip", which rate-limits the loop however many pings arrive. A held
+record older than the Lambda timeout plus 60s is treated as a crashed run and taken over.
 
 ## 4. Failure & safety posture
 
 - All reconciler-created AWS resources are tagged `k53.io/managed=true` and
   `k53.io/key=<kind>/<ns>/<name>` so GC only ever touches things kube53 created.
-- The Step Function uses `Catch`/`Retry` so one bad object can't wedge the loop.
+- A failing reconcile phase is caught and logged, so one bad object can't wedge the loop.
 - The apiserver validates supported kinds and rejects everything else with a clean
   `NotFound`/`MethodNotAllowed`, so kubectl gives sane errors instead of hanging.
 - Deleting a kube53 object marks it for GC; the next tick tears the AWS resources down.

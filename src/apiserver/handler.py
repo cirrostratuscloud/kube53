@@ -11,11 +11,15 @@ curated resource catalog and route verbs to the Route53-backed store.
 import json
 import os
 import re
+import boto3
 
 import store
 import pods as podview
 
 API_TOKEN = os.environ["API_TOKEN"]
+RECONCILER_FUNCTION = os.environ.get("RECONCILER_FUNCTION", "")
+
+_lambda = boto3.client("lambda")
 
 # The kinds kube53 pretends to support, keyed by (group, version, plural).
 # group "" == core (/api/v1); others live under /apis/<group>/<version>.
@@ -350,6 +354,30 @@ def _get_synthetic(meta, plural, namespace, name):
 # Entry point (API Gateway HTTP API payload v2)
 # --------------------------------------------------------------------------
 
+def _tick():
+    """The control loop tick, driven by a Route53 health check.
+
+    Route53 health checkers GET this path from ~15 locations every few seconds
+    and cannot send an Authorization header, so the path is unauthenticated.
+    That is safe because it only fires the reconciler asynchronously, and the
+    reconciler's is_reconciling lock (a Route53 record) lets at most one run
+    start per reconcile interval no matter how many pings arrive.
+
+    Always answers 200 so the health check stays "healthy" and keeps pinging.
+    """
+    try:
+        _lambda.invoke(
+            FunctionName=RECONCILER_FUNCTION,
+            InvocationType="Event",
+            Payload=json.dumps({"trigger": "route53-health-check"}).encode(),
+        )
+        invoked = True
+    except Exception as exc:  # never fail the health check over a reconcile error
+        print(f"tick: invoke failed: {exc!r}")
+        invoked = False
+    return _resp(200, {"ok": True, "invoked": invoked})
+
+
 def handler(event, context):
     http = event.get("requestContext", {}).get("http", {})
     method = http.get("method", "GET")
@@ -358,6 +386,10 @@ def handler(event, context):
     body = event.get("body") or ""
     content_type = headers.get("content-type", "")
     accept = headers.get("accept", "")
+
+    # Route53 health check tick (no auth header possible, see _tick).
+    if method == "GET" and path == "/healthz/reconcile":
+        return _tick()
 
     # Auth: static bearer token.
     auth = headers.get("authorization", "")
